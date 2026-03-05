@@ -189,6 +189,52 @@ func TestAreaAndLikelihoodName(t *testing.T) {
 	}
 }
 
+func TestSlidingPositionsAndWindows(t *testing.T) {
+	pos := slidingPositions(1000, 400, 300)
+	want := []int{0, 300, 600}
+	if len(pos) != len(want) {
+		t.Fatalf("unexpected positions len: got=%v want=%v", pos, want)
+	}
+	for i := range want {
+		if pos[i] != want[i] {
+			t.Fatalf("unexpected positions: got=%v want=%v", pos, want)
+		}
+	}
+
+	windows := slidingWindows(1000, 900, 400, 300)
+	if len(windows) == 0 {
+		t.Fatal("expected non-empty windows")
+	}
+	last := windows[len(windows)-1]
+	if last.Max.X != 1000 || last.Max.Y != 900 {
+		t.Fatalf("expected last window to reach image edge, got=%v", last)
+	}
+}
+
+func TestIsPDFPath(t *testing.T) {
+	if !isPDFPath("a.pdf") || !isPDFPath("A.PDF") {
+		t.Fatal("expected .pdf/.PDF to be detected as pdf path")
+	}
+	if isPDFPath("a.jpg") {
+		t.Fatal("expected non-pdf to return false")
+	}
+}
+
+func TestResolveInputImage_NonPDF(t *testing.T) {
+	tmp := t.TempDir()
+	inPath := filepath.Join(tmp, "sample.jpg")
+	writeDummyInputImage(t, inPath)
+
+	got, cleanup, err := resolveInputImage(context.Background(), inPath)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Bounds().Dx() != 200 || got.Bounds().Dy() != 200 {
+		t.Fatalf("unexpected image size: %dx%d", got.Bounds().Dx(), got.Bounds().Dy())
+	}
+	cleanup()
+}
+
 func TestRankCandidates(t *testing.T) {
 	candidates := []faceCandidate{
 		{FaceIdx: 2, Front: false, Area: 300},

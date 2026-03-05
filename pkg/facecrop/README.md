@@ -9,6 +9,8 @@
 - 候補をランキングする
 - 候補をすべて同じサイズで出力ディレクトリへ保存する
 - 最良候補を `[]Output` の先頭で返す
+- 入力が PDF の場合は全ページを内部でJPEG化し、縦に連結して処理する
+- 連結後の画像が大きい場合はスライディングウィンドウで顔検出する
 
 ## 公開 API
 
@@ -17,6 +19,13 @@
 - `CropFacesToDir(ctx, inPath, outDir, cfg, detector) ([]Output, error)`
 - `Detector` interface
 - `VisionDetector`（Google Cloud Vision 実装）
+
+主な `Config`:
+
+- `DetectMaxDim`: これを超える幅/高さでスライディングウィンドウ検出に切り替え
+- `WindowSize`: ウィンドウサイズ
+- `WindowStep`: ウィンドウ移動量
+- `WindowDedupIoU`: 重複検出の統合しきい値
 
 ## 最小使用例
 
@@ -49,6 +58,14 @@ func main() {
 	slog.Info("best output", "path", outputs[0].FilePath)
 }
 ```
+
+## PDF 入力について
+
+`inPath` に PDF を渡すと、内部で全ページを JPEG に変換して1枚に連結してから顔検出します。
+
+- 必須: `pdftoppm`
+
+`pdftoppm` が使えない環境では PDF 入力はエラーになります。
 
 ## ランキングルール
 

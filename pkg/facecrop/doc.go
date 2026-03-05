@@ -4,6 +4,10 @@
 // and saves all cropped outputs to a directory. The best-ranked candidate is
 // always returned as the first element of the result slice.
 //
+// Input can be an image file (e.g. JPG/PNG) or a PDF file. For PDF input, all
+// pages are rasterized to JPEG and stitched vertically before detection.
+// Rasterization requires `pdftoppm` to be available.
+//
 // Basic usage:
 //
 //	cfg := facecrop.DefaultConfig()
