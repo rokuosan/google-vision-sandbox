@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -235,6 +236,47 @@ func TestResolveInputImage_NonPDF(t *testing.T) {
 	cleanup()
 }
 
+func TestResolveInputImage_PDF_StitchesAllPages(t *testing.T) {
+	tmp := t.TempDir()
+	scriptDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(scriptDir, 0o755); err != nil {
+		t.Fatalf("mkdir script dir: %v", err)
+	}
+
+	page1 := filepath.Join(tmp, "p1.jpg")
+	page2 := filepath.Join(tmp, "p2.jpg")
+	writeSolidImage(t, page1, 80, 60)
+	writeSolidImage(t, page2, 100, 40)
+
+	scriptPath := filepath.Join(scriptDir, "pdftoppm")
+	script := "#!/bin/sh\n" +
+		"cp \"$FACECROP_TEST_PAGE1\" \"$3-1.jpg\"\n" +
+		"cp \"$FACECROP_TEST_PAGE2\" \"$3-2.jpg\"\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake pdftoppm: %v", err)
+	}
+
+	oldPath := os.Getenv("PATH")
+	t.Setenv("PATH", scriptDir+string(os.PathListSeparator)+oldPath)
+	t.Setenv("FACECROP_TEST_PAGE1", page1)
+	t.Setenv("FACECROP_TEST_PAGE2", page2)
+
+	inPDF := filepath.Join(tmp, "in.pdf")
+	if err := os.WriteFile(inPDF, []byte("%PDF-1.4"), 0o644); err != nil {
+		t.Fatalf("write dummy pdf: %v", err)
+	}
+
+	got, cleanup, err := resolveInputImage(context.Background(), inPDF)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer cleanup()
+
+	if got.Bounds().Dx() != 100 || got.Bounds().Dy() != 100 {
+		t.Fatalf("unexpected stitched size: %dx%d", got.Bounds().Dx(), got.Bounds().Dy())
+	}
+}
+
 func TestRankCandidates(t *testing.T) {
 	candidates := []faceCandidate{
 		{FaceIdx: 2, Front: false, Area: 300},
@@ -322,6 +364,84 @@ func writeDummyInputImage(t *testing.T, path string) {
 	}
 	if err := imaging.Save(img, path); err != nil {
 		t.Fatalf("failed to save dummy image: %v", err)
+	}
+}
+
+func writeSolidImage(t *testing.T, path string, w, h int) {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.NRGBA{R: 20, G: 180, B: 120, A: 255})
+		}
+	}
+	if err := imaging.Save(img, path); err != nil {
+		t.Fatalf("failed to save image: %v", err)
+	}
+}
+
+type countingDetector struct {
+	calls int
+	face  *visionpb.FaceAnnotation
+}
+
+func (d *countingDetector) DetectFaces(_ context.Context, _ string) ([]*visionpb.FaceAnnotation, error) {
+	d.calls++
+	if d.face == nil {
+		return nil, nil
+	}
+	return []*visionpb.FaceAnnotation{d.face}, nil
+}
+
+func TestDetectFacesForImage_UsesSlidingWindowOnLargeImage(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 1800, 900))
+	cfg := DefaultConfig()
+	cfg.DetectMaxDim = 1000
+	cfg.WindowSize = 700
+	cfg.WindowStep = 500
+	cfg.WindowDedupIoU = 0.5
+
+	det := &countingDetector{
+		face: faceWithBox(10, 10, 60, 60, 0, 0, 0, 0.9),
+	}
+	faces, err := detectFacesForImage(context.Background(), det, img, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if det.calls <= 1 {
+		t.Fatalf("expected sliding window to call detector multiple times, calls=%d", det.calls)
+	}
+	if len(faces) == 0 {
+		t.Fatal("expected faces from detector")
+	}
+}
+
+func TestRectIoUAndDedupeFaces(t *testing.T) {
+	if got := rectIoU(0, 0, 10, 10, 0, 0, 10, 10); got != 1.0 {
+		t.Fatalf("expected IoU=1.0, got %.4f", got)
+	}
+	if got := rectIoU(0, 0, 10, 10, 20, 20, 30, 30); got != 0 {
+		t.Fatalf("expected IoU=0, got %.4f", got)
+	}
+
+	f1 := faceWithBox(0, 0, 100, 100, 0, 0, 0, 0.7)
+	f2 := faceWithBox(10, 10, 110, 110, 0, 0, 0, 0.9) // overlaps with f1, higher conf
+	f3 := faceWithBox(300, 300, 360, 360, 0, 0, 0, 0.8)
+	out := dedupeFaces([]*visionpb.FaceAnnotation{f1, f2, f3}, 1000, 1000, 0.5)
+	if len(out) != 2 {
+		t.Fatalf("expected 2 faces after dedupe, got %d", len(out))
+	}
+	boxes := make([]string, 0, len(out))
+	for _, f := range out {
+		x1, y1, x2, y2, ok := faceBoxXYXY(f, 1000, 1000)
+		if !ok {
+			t.Fatal("expected valid deduped face box")
+		}
+		boxes = append(boxes, strconv.Itoa(x1)+","+strconv.Itoa(y1)+","+strconv.Itoa(x2)+","+strconv.Itoa(y2))
+	}
+	slices.Sort(boxes)
+	if !slices.Contains(boxes, "10,10,110,110") || !slices.Contains(boxes, "300,300,360,360") {
+		t.Fatalf("unexpected deduped boxes: %v", boxes)
 	}
 }
 
